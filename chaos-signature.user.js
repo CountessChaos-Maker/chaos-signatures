@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chaos Signature
 // @namespace    ChaosSignatures
-// @version      1.0.0
+// @version      1.1.0
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-end
@@ -11,6 +11,7 @@
 // @grant        GM.deleteValue
 // @grant        GM.xmlHttpRequest
 // @connect      api.torn.com
+// @connect      *.onrender.com
 // @connect      countesschaos-maker.github.io
 // ==/UserScript==
 (() => {
@@ -49,6 +50,9 @@
     fieldset label{margin:0;padding:5px 0;font-size:14px} textarea{resize:vertical}
   </style><section hidden><h2>Chaos Signature</h2><label>Torn API key · Public access<input type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
     <button id="check">Verify signature</button><button id="clear">Clear key</button>
+    <div id="kerpo" hidden><p>Sync shares five criminal-record totals with Chaos. Full Access is needed for your jail history.</p>
+    <button id="sync">Enable / sync now</button><button id="stop">Stop sync</button>
+    <p id="syncState" aria-live="polite"></p><p id="pair" style="overflow-wrap:anywhere"></p></div>
     <div id="result" hidden><img alt="Approved signature" referrerpolicy="no-referrer">
     <label>Signature HTML<textarea readonly rows="3"></textarea></label><button id="copy">Copy Code</button>
     <p>Open your Profile → Settings → Profile Signature. Click the { } Source Code button at the bottom right of the text panel. Paste the copied code. Click { } again to close source view, then Save.</p></div><p role="status"></p></section><button id="launch" aria-expanded="false">Signatures</button>`;
@@ -66,6 +70,7 @@
   const input = $('input'), result = $('#result'), source = $('textarea'), pic = $('img');
   let generation = 0, edits = Promise.resolve();
   function reset(message) {
+    $('#kerpo').hidden = true;
     result.hidden = true; source.value = ''; pic.removeAttribute('src');
     status.textContent = message;
     return ++generation;
@@ -106,7 +111,7 @@
     try {
       const replacement = input.value.trim();
       input.value = '';
-      if (replacement) await changeKey(replacement);
+      if (replacement) { syncRevision++; await save('kerpoEnabled',false); await changeKey(replacement); }
       await edits;
       const key = pda ? await PDA_storage.get('key','') : await GM.getValue('key','');
       if (ticket !== generation) return;
@@ -116,6 +121,7 @@
       if (ticket !== generation) return;
       if ([1,2,13].includes(identity.error?.code)) { status.textContent = 'Invalid Torn API key. Enter a replacement.'; return; }
       if (!Number.isSafeInteger(identity.profile?.id) || identity.profile.id < 1) throw Error();
+      $('#kerpo').hidden = identity.profile.id !== 4606694;
       failure = 'Could not verify the approvals list. Check your connection and retry.';
       const rows = await json(list + '?t=' + Date.now());
       const entry = findApproved(rows,String(identity.profile.id));
@@ -130,6 +136,107 @@
       }
     } catch { if (ticket === generation) reset(failure); }
   }
+  const syncPeriod = 30 * 60 * 1000;
+  const read = (k,d) => pda ? PDA_storage.get(k,d) : GM.getValue(k,d);
+  const save = (k,v) => pda ? PDA_storage.set(k,v) : GM.setValue(k,v);
+  const hex = bytes => Array.from(bytes,n => n.toString(16).padStart(2,'0')).join('');
+  const syncState = $('#syncState');
+  let syncRevision = 0, busy = false;
+  async function snapshot(get, checkpoint, progress, check) {
+    const s = {...checkpoint.totals};
+    const floor = Math.max(0,checkpoint.high-60);
+    const retained = new Map(checkpoint.recent);
+    const seen = new Set(retained.keys()), cursors = new Set();
+    let high = checkpoint.high, cursor = {};
+    for (let page=1; ; page++) {
+      check(); progress('Reading jail history · page '+page);
+      const params = {cat:45,limit:100,sort:'DESC',...cursor};
+      if (floor) params.from = floor;
+      const {log,_metadata} = await get('log',params);
+      if (!Array.isArray(log)) throw Error('Full Access jail logs unavailable.');
+      for (const row of log) {
+        if (!Number.isSafeInteger(row.timestamp) || row.timestamp < 0) throw Error('Invalid log timestamp.');
+        high = Math.max(high,row.timestamp);
+        const kind = row.details?.id;
+        if (row.timestamp<floor || ![5350,5351,5361].includes(kind)) continue;
+        if (!row.id || typeof row.id!=='string') throw Error('Missing log ID.');
+        if (seen.has(row.id)) continue;
+        seen.add(row.id); retained.set(row.id,row.timestamp);
+        if (kind===5350) {
+          if (!Number.isSafeInteger(row.data?.time) || row.data.time<0) throw Error('Missing sentence length.');
+          s.seconds+=row.data.time; s.arrests++;
+        } else if (kind===5351) s.escapes++;
+        else s.busts++;
+      }
+      const prev = _metadata?.links?.prev;
+      if (!log.length || (!prev && log.length<100)) break;
+      const token = (prev && new URL(prev,'https://api.torn.com').searchParams.get('nanostamp')) || _metadata?.nanostamp;
+      cursor = token ? {nanostamp:String(token)} : {to:Math.min(...log.map(r=>r.timestamp))};
+      const marker=JSON.stringify(cursor);
+      if (cursors.has(marker)) throw Error('Incomplete log pagination. Retry later.');
+      cursors.add(marker);
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
+    s.offences=(await get('criminalrecord')).criminalrecord?.total;
+    if (!Object.values(s).every(n=>Number.isSafeInteger(n)&&n>=0)) throw Error('Incomplete criminal record.');
+    return {totals:s, high, recent:Array.from(retained).filter(([,ts])=>ts>=high-60)};
+  }
+  async function sync(manual) {
+    if (busy) return;
+    busy=true;
+    const revision=syncRevision;
+    const check=()=>{if (revision!==syncRevision) throw Error('Sync stopped.');};
+    const run=async()=>{
+      if (!manual && (!await read('kerpoEnabled',false) || Date.now()<await read('kerpoDue',0))) return;
+      const key=await read('key','');
+      if (!key) return;
+      const get=async(path,params={})=>{
+        check();
+        const data=await json('https://api.torn.com/v2/user/'+path+'?'+new URLSearchParams(params),{Authorization:'ApiKey '+key});
+        if (data.error) throw Error('Torn API error '+Number(data.error.code)+' reading '+path+'.');
+        return data;
+      };
+      await save('kerpoDue',Date.now()+syncPeriod);
+      if ((await get('basic')).profile?.id!==4606694) throw Error('Sync is paired to Kerpo only.');
+      check();
+      if (manual) await save('kerpoEnabled',true);
+      let device=await read('kerpoDevice','');
+      if (!device) {
+        device=hex(crypto.getRandomValues(new Uint8Array(32)));
+        await save('kerpoDevice',device);
+      }
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(device));
+      $('#pair').textContent='Share this pairing code privately with Chaos: '+hex(new Uint8Array(digest));
+      let config;
+      try { config=await json(list.replace('approved-signatures.json','publisher.json')+'?t='+Date.now()); }
+      catch { throw Error('Pairing code ready. Waiting for Chaos to connect the publisher.'); }
+      if (!/^https:\/\/[a-z0-9-]+\.onrender\.com$/.test(config?.origin)) throw Error('Publisher configuration unavailable.');
+      const prior=await read('kerpoRecord',{totals:{seconds:0,arrests:0,busts:0,escapes:0},high:0,recent:[]});
+      const next=await snapshot(get,prior,msg=>{syncState.textContent=msg;},check);
+      check(); await save('kerpoRecord',next); check();
+      const headers={Authorization:'Bearer '+device,'Content-Type':'application/json'};
+      const body=JSON.stringify(next.totals);
+      const url=config.origin+'/sync';
+      const response=pda ? await PDA_httpPost(url,headers,body) : await GM.xmlHttpRequest({
+        method:'POST',url,headers,data:body,anonymous:true,redirect:'error',timeout:60000
+      });
+      check();
+      if (response.status===403) throw Error('Waiting for Chaos to pair this device.');
+      if (response.status!==200) throw Error('Publisher unavailable. Use Sync now to retry.');
+      syncState.textContent=JSON.parse(response.responseText).state==='published' ?
+        'Signature published. Pages may take a moment.' : 'Totals received. Waiting for Chaos to approve the preview.';
+    };
+    try {
+      if (navigator.locks) await navigator.locks.request('chaos-kerpo-sync',{ifAvailable:true},lock=>lock && run());
+      else await run();
+    } catch (err) { syncState.textContent=err.message || 'Could not sync. Check the connection.'; }
+    finally {busy=false;}
+  }
+  $('#sync').onclick=()=>sync(true);
+  $('#stop').onclick=async()=>{
+    syncRevision++; await save('kerpoEnabled',false); syncState.textContent='Sync stopped.';
+  };
+  setInterval(()=>sync(false),60000);
   function toggle() {
     if (panel.hidden) { input.value = ''; reset(''); }
     else verify();
@@ -139,6 +246,7 @@
   $('#copy').onclick = () => verify(true);
   $('#clear').onclick = async () => {
     input.value = '';
+    syncRevision++;
     const ticket = reset('Clearing key…');
     try { await changeKey(''); if (ticket === generation) status.textContent = 'Key cleared.'; }
     catch { if (ticket === generation) status.textContent = 'Could not clear device storage. Retry.'; }
