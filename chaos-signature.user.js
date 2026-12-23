@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chaos Signature
 // @namespace    ChaosSignatures
-// @version      1.1.0
+// @version      1.1.1
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-end
@@ -11,7 +11,7 @@
 // @grant        GM.deleteValue
 // @grant        GM.xmlHttpRequest
 // @connect      api.torn.com
-// @connect      *.onrender.com
+// @connect      chaos-signature-publisher.onrender.com
 // @connect      countesschaos-maker.github.io
 // ==/UserScript==
 (() => {
@@ -82,13 +82,13 @@
     });
     return edits;
   }
-  async function json(url, headers = {}) {
+  async function json(url, headers = {}, timeout = 30000) {
     const request = pda ? PDA_httpGet(url, headers) : GM.xmlHttpRequest({
-      method:'GET', url, headers, anonymous:true, redirect:'error', nocache:true, timeout:15000
+      method:'GET', url, headers, anonymous:true, redirect:'error', nocache:true, timeout
     });
     let timer;
     try {
-      const deadline = new Promise((_, reject) => { timer = setTimeout(reject,15000); });
+      const deadline = new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Request timed out.')),timeout); });
       const response = await Promise.race([request, deadline]);
       if (response.status !== 200) throw Error();
       return JSON.parse(response.responseText);
@@ -192,7 +192,9 @@
       if (!key) return;
       const get=async(path,params={})=>{
         check();
-        const data=await json('https://api.torn.com/v2/user/'+path+'?'+new URLSearchParams(params),{Authorization:'ApiKey '+key});
+        let data;
+        try { data=await json('https://api.torn.com/v2/user/'+path+'?'+new URLSearchParams(params),{Authorization:'ApiKey '+key}); }
+        catch { throw Error('Could not reach Torn while reading '+path+'. Tap Enable / sync now to retry.'); }
         if (data.error) throw Error('Torn API error '+Number(data.error.code)+' reading '+path+'.');
         return data;
       };
@@ -210,26 +212,33 @@
       let config;
       try { config=await json(list.replace('approved-signatures.json','publisher.json')+'?t='+Date.now()); }
       catch { throw Error('Pairing code ready. Waiting for Chaos to connect the publisher.'); }
-      if (!/^https:\/\/[a-z0-9-]+\.onrender\.com$/.test(config?.origin)) throw Error('Publisher configuration unavailable.');
+      if (config?.origin!=='https://chaos-signature-publisher.onrender.com') throw Error('Publisher configuration unavailable.');
+      syncState.textContent='Waking the publisher. This can take a minute…';
+      try { await json(config.origin+'/health',{},120000); }
+      catch { throw Error('Could not reach the publisher. Allow connections to chaos-signature-publisher.onrender.com in your userscript manager, then retry.'); }
       const prior=await read('kerpoRecord',{totals:{seconds:0,arrests:0,busts:0,escapes:0},high:0,recent:[]});
       const next=await snapshot(get,prior,msg=>{syncState.textContent=msg;},check);
       check(); await save('kerpoRecord',next); check();
       const headers={Authorization:'Bearer '+device,'Content-Type':'application/json'};
       const body=JSON.stringify(next.totals);
       const url=config.origin+'/sync';
-      const response=pda ? await PDA_httpPost(url,headers,body) : await GM.xmlHttpRequest({
-        method:'POST',url,headers,data:body,anonymous:true,redirect:'error',timeout:60000
-      });
+      let response;
+      syncState.textContent='Sending the five totals to Chaos…';
+      try {
+        response=pda ? await PDA_httpPost(url,headers,body) : await GM.xmlHttpRequest({
+          method:'POST',url,headers,data:body,anonymous:true,redirect:'error',timeout:120000
+        });
+      } catch { throw Error('Publisher upload failed. Totals saved on this device. Tap Enable / sync now to retry.'); }
       check();
       if (response.status===403) throw Error('Waiting for Chaos to pair this device.');
-      if (response.status!==200) throw Error('Publisher unavailable. Use Sync now to retry.');
+      if (response.status!==200) throw Error('Publisher returned HTTP '+Number(response.status)+'. Totals saved. Tap Enable / sync now to retry.');
       syncState.textContent=JSON.parse(response.responseText).state==='published' ?
         'Signature published. Pages may take a moment.' : 'Totals received. Waiting for Chaos to approve the preview.';
     };
     try {
       if (navigator.locks) await navigator.locks.request('chaos-kerpo-sync',{ifAvailable:true},lock=>lock && run());
       else await run();
-    } catch (err) { syncState.textContent=err.message || 'Could not sync. Check the connection.'; }
+    } catch (err) { syncState.textContent=err?.message || 'Could not access device storage or sync lock. Reload Torn and retry.'; }
     finally {busy=false;}
   }
   $('#sync').onclick=()=>sync(true);
