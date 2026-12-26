@@ -1,1 +1,14 @@
-[]
+[
+  {
+    "tornId": "4606694",
+    "artworkUrl": "https://i.postimg.cc/fyfZ2KVN/image-2026-12-23-191002533.png",
+    "imageUrl": "https://countesschaos-maker.github.io/chaos-signatures/signatures/4606694.png",
+    "statIds": [
+      "seconds",
+      "arrests",
+      "busts",
+      "escapes",
+      "offences"
+    ]
+  }
+]
