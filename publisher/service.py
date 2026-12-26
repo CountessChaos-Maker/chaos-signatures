@@ -47,6 +47,10 @@ def validate(s):
             all(type(n) is int and 0 <= n <= 2**53-1 for n in s.values()))
 
 
+def supported_art(url):
+    return isinstance(url, str) and re.fullmatch(r"https://i\.postimg\.cc/[A-Za-z0-9_-]+/[^/?#\s\\]+", url) is not None
+
+
 def render(art, totals, selected):
     with Image.open(io.BytesIO(art)) as original:
         if original.width * original.height > 18_000_000:
@@ -83,10 +87,10 @@ def approved_selection():
         raise ValueError("Ambiguous approval")
     row = matches[0]
     ids = row["statIds"]
-    if (row["imageUrl"] != BASE + PATH or row["artworkUrl"] != ART or
+    if (row["imageUrl"] != BASE + PATH or not supported_art(row["artworkUrl"]) or
             not isinstance(ids, list) or len(set(ids)) != len(ids) or not set(ids) <= LABELS.keys()):
         raise ValueError("Approval does not match renderer")
-    return ids
+    return row["artworkUrl"], ids
 
 
 def publish(png):
@@ -134,11 +138,17 @@ def app(env, start):
         return reply("400 Bad Request")
     try:
         if path == "/preview":
+            artwork = ART
+            if isinstance(data, dict):
+                artwork = data.get("artworkUrl")
+                data = data.get("statIds")
+            if not supported_art(artwork):
+                return reply("400 Bad Request")
             if latest is None:
                 return reply("409 Conflict")
             if not isinstance(data, list) or len(data) > 5 or not all(isinstance(k,str) and k in LABELS for k in data) or len(set(data)) != len(data):
                 return reply("400 Bad Request")
-            return reply("200 OK", render(fetch(ART), latest, data), "image/png")
+            return reply("200 OK", render(fetch(artwork), latest, data), "image/png")
         if not validate(data):
             return reply("400 Bad Request")
         latest = data.copy()
@@ -147,7 +157,8 @@ def app(env, start):
             return reply("200 OK", b'{"state":"preview"}')
         if time.monotonic() - last_write < 30 and last_write:
             return reply("429 Too Many Requests")
-        png = render(fetch(ART), latest, selected)
+        artwork, stat_ids = selected
+        png = render(fetch(artwork), latest, stat_ids)
         if approved_selection() != selected:
             return reply("409 Conflict")
         publish(png)
