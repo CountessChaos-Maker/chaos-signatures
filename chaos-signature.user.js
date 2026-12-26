@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Chaos Signature
 // @namespace    ChaosSignatures
-// @version      1.1.1
+// @version      1.2.0
 // @match        https://www.torn.com/*
 // @match        https://torn.com/*
 // @run-at       document-end
@@ -34,10 +34,11 @@
     return url.href;
   }
   const host = document.createElement('div');
+  host.id='chaos-signature-dock-player';
   document.body.append(host);
   const root = host.attachShadow({mode:'closed'});
   root.innerHTML = `<style>
-    :host {all:initial;position:fixed;right:10px;bottom:8px;z-index:2147483646;color-scheme:dark}
+    :host {all:initial;position:fixed;left:0;top:0;width:max-content;z-index:2147483646;color-scheme:dark}
     * {box-sizing:border-box} [hidden]{display:none!important}
     section,button,input,select,textarea {font:15px/1.4 system-ui,sans-serif;color:#fafafa}
     section {width:min(350px,calc(100vw - 20px));max-height:calc(100dvh - 8px - 62px);overflow:auto;
@@ -45,7 +46,8 @@
     h2{font-size:18px;margin:0 0 8px;color:#ffa25c} p{margin:8px 0}
     label{display:block;margin:6px 0} input:not([type=checkbox]),select,textarea{display:block;width:100%;padding:7px;background:#101012;border:1px solid #777;border-radius:5px;font-size:16px}
     button{cursor:pointer;background:#303033;border:1px solid #a55e31;border-radius:6px;min-height:42px;padding:5px 10px;margin:2px}
-    button:disabled{opacity:.5} #launch{display:block;margin-left:auto;background:#242124;border-color:#ff974c}
+    section{position:fixed;margin:0} button:disabled{opacity:.5}
+    #launch{display:block;white-space:nowrap;min-height:0;margin:0;padding:4px 6px;font:13px system-ui;border-radius:4px;background:#242124;border-color:#ff974c}
     img{display:block;max-width:100%;max-height:155px;margin:8px auto} fieldset{display:grid;grid-template-columns:1fr 1fr;border:1px solid #555}
     fieldset label{margin:0;padding:5px 0;font-size:14px} textarea{resize:vertical}
   </style><section hidden><h2>Chaos Signature</h2><label>Torn API key · Public access<input type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
@@ -58,7 +60,83 @@
     <p>Open your Profile → Settings → Profile Signature. Click the { } Source Code button at the bottom right of the text panel. Paste the copied code. Click { } again to close source view, then Save.</p></div><p role="status"></p></section><button id="launch" aria-expanded="false">Signatures</button>`;
   const $ = selector => root.querySelector(selector);
   const panel = $('section'), status = $('[role=status]'), launch = $('#launch');
+  // Lay out both slots in the same order regardless of userscript startup order.
+  const chatRoots = '#chatRoot,#chat-root,#chatRootContainer,[id*="chat" i],[class*="chat-box" i],[class*="chatBox" i],[class*="chat-root" i]';
+  const settings = '[aria-label*="setting" i],[title*="setting" i],[class*="setting" i],[data-testid*="setting" i],[class*="gear" i],[id*="chat-setting" i]';
+  const visible = r => r.width > 0 && r.height > 0 && r.right > 0 && r.bottom > 0 && r.left < innerWidth && r.top < innerHeight;
+  let gear, frame = 0;
+  function layout() {
+    const quick = document.getElementById('oops-standalone-chat-helper')?.shadowRoot;
+    const q = quick?.querySelector('#launch')?.getBoundingClientRect();
+    if (!gear?.isConnected || !visible(gear.getBoundingClientRect())) {
+      gear = Array.from(document.querySelectorAll(settings)).find(el =>
+        el.closest(chatRoots) && visible(el.getBoundingClientRect()) && el.getBoundingClientRect().width <= 80);
+    }
+    const g = gear?.getBoundingClientRect();
+    const reference = q && visible(q) ? q : g;
+    const blocked = [];
+    if (gear) {
+      const dock = gear.closest('#chatRoot,#chat-root,#chatRootContainer') || gear.closest(chatRoots);
+      for (let el = gear; el && el.parentElement !== document.body; el = el.parentElement) {
+        if (el === dock && el.getBoundingClientRect().width > g.width * 2) break;
+        for (const sibling of el.parentElement.children) {
+          if (sibling === el) continue;
+          const r = sibling.getBoundingClientRect();
+          if (visible(r) && r.height < innerHeight * .95) blocked.push(r);
+        }
+      }
+      for (const el of dock.querySelectorAll('button,[role="tab"],input,textarea,[contenteditable="true"],[role="textbox"]')) {
+        const r = el.getBoundingClientRect();
+        if (visible(r)) blocked.push(r);
+      }
+      blocked.push(g);
+    }
+    if (q && visible(q)) blocked.push(q);
+    const quickPanel = quick?.querySelector('article')?.getBoundingClientRect();
+    if (quickPanel && visible(quickPanel)) blocked.push(quickPanel);
+    const height = q && visible(q) ? q.height : launch.offsetHeight;
+    launch.style.height = q && visible(q) ? q.height+'px' : '';
+    const gap = 4, edge = 3;
+    let right = reference ? reference.left-gap : innerWidth-edge;
+    const row = Math.max(edge, Math.min(innerHeight-height-edge,
+      reference ? reference.top+(reference.height-height)/2 : innerHeight-height-edge));
+    for (const role of ['player','owner']) {
+      const slot = document.getElementById('chaos-signature-dock-'+role);
+      if (!slot) continue;
+      const width = slot.getBoundingClientRect().width;
+      let left = Math.min(right-width,innerWidth-width-edge), top = row;
+      // Scan left across occupied chat controls. Wrap above the dock on narrow screens.
+      for (;;) {
+        if (left < edge) {
+          left = Math.max(edge, Math.min(innerWidth-width-edge,(reference?.right ?? innerWidth)-width));
+          top -= height+gap;
+          if (top < edge) { top=edge; break; }
+        }
+        const hits = blocked.filter(r => left < r.right && left+width > r.left && top < r.bottom && top+height > r.top);
+        if (!hits.length) break;
+        left = Math.min(...hits.map(r => r.left))-width-gap;
+      }
+      blocked.push({left,top,right:left+width,bottom:top+height});
+      right=left-gap;
+      if (slot !== host) continue;
+      host.style.left=left+'px'; host.style.top=top+'px';
+      panel.style.left=Math.max(edge,Math.min(left+width-panel.offsetWidth,innerWidth-panel.offsetWidth-edge))+'px';
+      panel.style.bottom=(innerHeight-top+gap)+'px';
+      panel.style.maxHeight=Math.max(0,top-gap-edge)+'px';
+    }
+  }
+  function scheduleLayout() {
+    if (!frame) frame=requestAnimationFrame(()=>{ frame=0; layout(); });
+  }
+  new MutationObserver(scheduleLayout).observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['class','hidden','aria-expanded']});
+  new ResizeObserver(scheduleLayout).observe(host);
+  window.addEventListener('resize',scheduleLayout);
+  window.addEventListener('scroll',scheduleLayout,true);
+  // The helper positions its button inside its own shadow root after Torn's layout.
+  setInterval(()=>{ if (!document.hidden) scheduleLayout(); },400);
+  scheduleLayout();
   launch.onclick = () => {
+    scheduleLayout();
     panel.hidden = !panel.hidden;
     launch.setAttribute('aria-expanded', String(!panel.hidden));
     toggle();
