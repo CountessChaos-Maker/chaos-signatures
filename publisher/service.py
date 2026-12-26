@@ -10,7 +10,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 
 PLAYER = "4606694"
 BASE = "https://countesschaos-maker.github.io/chaos-signatures/"
@@ -51,18 +51,24 @@ def render(art, totals, selected):
     with Image.open(io.BytesIO(art)) as original:
         if original.width * original.height > 18_000_000:
             raise ValueError("Artwork too large")
-        image = ImageOps.pad(original.convert("RGB"), (800, 400), color="#17110f")
-    draw = ImageDraw.Draw(image, "RGBA")
-    draw.rectangle((390, 22, 784, 378), fill=(22, 15, 12, 225))
-    draw.text((406, 44), "KERPO · CRIMINAL RECORD", font=ImageFont.load_default(size=23), fill="#ffbb83")
-    draw.text((406, 86), "Torn ID 4606694", font=ImageFont.load_default(size=17), fill="#fff0ce")
-    font = ImageFont.load_default(size=18)
+        image = original.convert("RGB")
+    width, height = image.size
+    draw = ImageDraw.Draw(image)
+    # Coordinates are fractions of Kerpo's portrait. Keep the printed frame,
+    # mugshot board and lower-right skull clear.
+    left, right = round(width * .575), round(width * .954)
     for i, key in enumerate(selected):
+        y = round(height * (.346 + .091 * i))
         n = totals[key]
         value = f"{n//86400}d {n//3600%24}h {n//60%60}m" if key == "seconds" else f"{n:,}"
-        y = 143 + i * 44
-        draw.text((405, y), LABELS[key], font=font, fill="white")
-        draw.text((770, y), value, anchor="ra", font=font, fill="white")
+        for text, offset, size, color in (
+            (LABELS[key], 0, .033, "#f1bd91"),
+            (value, .036, .043, "#fff5e6"),
+        ):
+            font = ImageFont.load_default(size=max(1, round(width * size)))
+            while font.size > 1 and draw.textlength(text, font=font) > right-left:
+                font = ImageFont.load_default(size=font.size-1)
+            draw.text((left, y+round(height*offset)), text, anchor="lt", font=font, fill=color)
     out = io.BytesIO()
     image.save(out, "PNG")
     return out.getvalue()
