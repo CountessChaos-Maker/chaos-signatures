@@ -1,6 +1,6 @@
 {
-  "updated": "2026-12-27T14:48:00Z",
-  "focus": null,
+  "updated": "2026-12-27T15:53:13Z",
+  "focus": "Strength",
   "weekends": [
     {
       "date": "2027-01-01",
@@ -10,7 +10,7 @@
     {
       "date": "2027-01-08",
       "activity": "Training",
-      "focus": null
+      "focus": "Strength"
     },
     {
       "date": "2027-01-15",
