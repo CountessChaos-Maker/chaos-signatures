@@ -1,16 +1,16 @@
 {
-  "updated": "2026-12-29T08:00:20Z",
+  "updated": "2026-12-29T11:50:55Z",
   "focus": "Strength",
   "weekends": [
     {
       "date": "2027-01-01",
-      "activity": "To be confirmed",
+      "activity": "War",
       "focus": null
     },
     {
       "date": "2027-01-08",
-      "activity": "Training",
-      "focus": "Strength"
+      "activity": "Chain",
+      "focus": null
     },
     {
       "date": "2027-01-15",
